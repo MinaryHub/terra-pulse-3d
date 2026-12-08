@@ -395,14 +395,20 @@ export default function EventFeedDrawer({
               >
                 {o.waveHeightM.toFixed(1)}m
               </span>
-              <div className="feed-item-body">
-                <div className="feed-item-title">{o.nameKo}</div>
-                <div className="feed-item-meta">
-                  <span>주기 {o.wavePeriodS}s</span>
-                  <span>·</span>
-                  <span>해류 {o.currentVelKmh} km/h</span>
+                <div className="feed-item-body">
+                  <div className="feed-item-title">{o.nameKo}</div>
+                  <div className="feed-item-meta">
+                    <span>해류 {o.currentVelKmh} km/h</span>
+                    {o.seaSurfaceTempC != null && (
+                      <>
+                        <span>·</span>
+                        <span>수온 {o.seaSurfaceTempC.toFixed(1)}°C</span>
+                      </>
+                    )}
+                    <span>·</span>
+                    <span>주기 {o.wavePeriodS}s</span>
+                  </div>
                 </div>
-              </div>
             </button>
           ))}
       </div>

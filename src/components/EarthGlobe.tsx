@@ -5,6 +5,12 @@ import * as THREE from "three";
 import { OrbitControls } from "three/examples/jsm/controls/OrbitControls.js";
 import { createEarthAssets, createQuickEarthAssets } from "@/lib/earthTexture";
 import { buildTectonicPlateGeometry } from "@/lib/tectonicPlates";
+import {
+  OCEAN_CURRENT_CORRIDORS,
+  getCurrentThermalColor,
+  resolveCorridorTelemetry,
+  sampleSphericalPolyline,
+} from "@/lib/oceanCurrents";
 import { UI_TEXT, type Lang } from "@/lib/i18n";
 import {
   classifyAqiIcon,
@@ -410,6 +416,12 @@ export default function EarthGlobe({
       ends: THREE.Vector3[];
       speeds: number[];
       phases: Float32Array;
+      trailCount: number;
+    };
+    currentFlow?: {
+      geo: THREE.BufferGeometry;
+      mat: THREE.PointsMaterial;
+      tracks: Array<{ pts: THREE.Vector3[]; speed: number; phase: number }>;
       trailCount: number;
     };
   }>({});
@@ -953,13 +965,14 @@ export default function EarthGlobe({
         });
       } else if (picked.kind === "ocean") {
         const o = picked.data;
+        const thermal = getCurrentThermalColor(o.seaSurfaceTempC);
         setTooltip({
           x: tx,
           y: ty,
-          badge: `파고 ${o.waveHeightM.toFixed(1)}m`,
-          badgeColor: "#2dd4bf",
+          badge: `파고 ${o.waveHeightM.toFixed(1)}m · 해류 ${o.currentVelKmh}km/h`,
+          badgeColor: thermal.hex,
           title: o.nameKo,
-          subtitle: `해류 ${o.currentVelKmh} km/h · 주기 ${o.wavePeriodS}s`,
+          subtitle: `${o.seaSurfaceTempC != null ? `수온 ${o.seaSurfaceTempC.toFixed(1)}°C (${thermal.labelKo}) · ` : ""}주기 ${o.wavePeriodS}s`,
         });
       } else if (picked.kind === "air") {
         const a = picked.data;
@@ -1322,6 +1335,31 @@ export default function EarthGlobe({
         posAttr.needsUpdate = true;
       }
 
+      if (h.currentFlow && h.oceanStreamGroup?.visible) {
+        const { geo, mat, tracks, trailCount } = h.currentFlow;
+        mat.size = THREE.MathUtils.lerp(0.009, 0.024, 1 - zoomNorm);
+        const posAttr = geo.getAttribute("position") as THREE.BufferAttribute;
+        const arr = posAttr.array as Float32Array;
+        for (let i = 0; i < tracks.length; i++) {
+          const tr = tracks[i];
+          tr.phase = (tr.phase + dt * tr.speed) % 1;
+          const maxIdx = tr.pts.length - 1;
+          for (let t = 0; t < trailCount; t++) {
+            const p = (tr.phase - t * 0.026 + 1) % 1;
+            const fIdx = p * maxIdx;
+            const lo = Math.floor(fIdx);
+            const hi = Math.min(maxIdx, lo + 1);
+            const frac = fIdx - lo;
+            windTmp.copy(tr.pts[lo]).lerp(tr.pts[hi], frac);
+            const idx3 = (i * trailCount + t) * 3;
+            arr[idx3] = windTmp.x;
+            arr[idx3 + 1] = windTmp.y;
+            arr[idx3 + 2] = windTmp.z;
+          }
+        }
+        posAttr.needsUpdate = true;
+      }
+
       if (reticleGroup.visible) {
         const s = (1 + Math.sin(elapsed * 4.2) * 0.14) * spriteScale;
         outerRing.scale.set(s, s, 1);
@@ -1414,7 +1452,7 @@ export default function EarthGlobe({
     if (h.weatherGroup) h.weatherGroup.visible = layers.weather;
     if (h.windStreamGroup) h.windStreamGroup.visible = layers.weather;
     if (h.oceanGroup) h.oceanGroup.visible = layers.ocean;
-    if (h.oceanStreamGroup) h.oceanStreamGroup.visible = layers.ocean;
+    if (h.oceanStreamGroup) h.oceanStreamGroup.visible = layers.currents;
     if (h.airGroup) h.airGroup.visible = layers.airQuality;
   }, [layers]);
 
@@ -1697,7 +1735,7 @@ export default function EarthGlobe({
     h.windParticles = { geo: partGeo, mat: partMat, starts, ends, speeds, phases, trailCount };
   }, [weather]);
 
-  // 5. Rebuild Ocean Wave Crest Icon Sprites + Current Vectors
+  // 5. Rebuild Ocean Wave Crest Icon Sprites + Real-Time 3D Global Ocean Currents
   useEffect(() => {
     const h = sceneHandlesRef.current;
     const group = h.oceanGroup;
@@ -1709,7 +1747,7 @@ export default function EarthGlobe({
       while (g.children.length > 0) {
         const c = g.children[0];
         g.remove(c);
-        if (c instanceof THREE.Mesh || c instanceof THREE.LineSegments) {
+        if (c instanceof THREE.Mesh || c instanceof THREE.LineSegments || c instanceof THREE.Points) {
           c.geometry.dispose();
           if (Array.isArray(c.material)) c.material.forEach((m) => m.dispose());
           else c.material.dispose();
@@ -1721,11 +1759,75 @@ export default function EarthGlobe({
     clearGroup(group);
     clearGroup(streamGroup);
     h.oceanSprites = [];
+    h.currentFlow = undefined;
 
     if (ocean.length === 0) return;
 
-    const linePos: number[] = [];
+    const oceanMap = new Map<string, OceanNode>();
+    for (const o of ocean) oceanMap.set(o.id, o);
 
+    const linePos: number[] = [];
+    const lineCol: number[] = [];
+    const flowTracks: Array<{ pts: THREE.Vector3[]; speed: number; phase: number; color: THREE.Color }> = [];
+
+    // Part A: 19 Major Global Ocean Current Arteries modulated by live Open-Meteo velocity & SST
+    const CURRENT_R = EARTH_RADIUS + 0.0085;
+    for (const corridor of OCEAN_CURRENT_CORRIDORS) {
+      const { velKmh, colorHex } = resolveCorridorTelemetry(corridor, oceanMap);
+      const pts = sampleSphericalPolyline(corridor.waypoints, CURRENT_R, 10);
+      if (pts.length < 3) continue;
+
+      const baseColor = new THREE.Color(colorHex);
+      const headColor = baseColor.clone().lerp(new THREE.Color("#ffffff"), 0.28);
+
+      for (let i = 0; i < pts.length - 1; i++) {
+        const a = pts[i];
+        const b = pts[i + 1];
+        const frac = i / (pts.length - 1);
+        // Subtle brightness fade at start/end so ribbons blend organically
+        const edgeFade = Math.sin(frac * Math.PI) * 0.65 + 0.35;
+        const c = baseColor.clone().multiplyScalar(edgeFade);
+        linePos.push(a.x, a.y, a.z, b.x, b.y, b.z);
+        lineCol.push(c.r, c.g, c.b, c.r, c.g, c.b);
+      }
+
+      // Draw crisp directional chevron arrowheads along the current path
+      const arrowIndices = [Math.floor(pts.length * 0.45), Math.floor(pts.length * 0.82)];
+      for (const aIdx of arrowIndices) {
+        if (aIdx <= 1 || aIdx >= pts.length) continue;
+        const tip = pts[aIdx];
+        const prev = pts[aIdx - 1];
+        const dir = tip.clone().sub(prev).normalize();
+        const normal = tip.clone().normalize();
+        const side = new THREE.Vector3().crossVectors(normal, dir).normalize();
+        const wingBack = dir.clone().multiplyScalar(-0.015);
+        const wingSpread = side.clone().multiplyScalar(0.0085);
+        const leftWing = tip.clone().add(wingBack).add(wingSpread).normalize().multiplyScalar(CURRENT_R);
+        const rightWing = tip.clone().add(wingBack).sub(wingSpread).normalize().multiplyScalar(CURRENT_R);
+
+        linePos.push(
+          tip.x, tip.y, tip.z, leftWing.x, leftWing.y, leftWing.z,
+          tip.x, tip.y, tip.z, rightWing.x, rightWing.y, rightWing.z
+        );
+        lineCol.push(
+          headColor.r, headColor.g, headColor.b, baseColor.r, baseColor.g, baseColor.b,
+          headColor.r, headColor.g, headColor.b, baseColor.r, baseColor.g, baseColor.b
+        );
+      }
+
+      // Spawn 4 evenly staggered luminous flow streaks along each major current artery
+      const arterySpeed = 0.065 + Math.min(0.18, velKmh * 0.045);
+      for (let k = 0; k < 4; k++) {
+        flowTracks.push({
+          pts,
+          speed: arterySpeed,
+          phase: k / 4,
+          color: headColor,
+        });
+      }
+    }
+
+    // Part B: 66 Clickable Ocean Wave Crest Sprites + Live Measured Per-Node Current Vectors
     ocean.forEach((o, idx) => {
       const [x, y, z] = latLngToVector3(o.lat, o.lng, EARTH_RADIUS + 0.017);
       const iconKey = classifyOceanIcon(o.waveHeightM);
@@ -1736,28 +1838,106 @@ export default function EarthGlobe({
       });
       const sprite = new THREE.Sprite(mat);
       sprite.position.set(x, y, z);
-      const baseScale = Math.min(0.062, Math.max(0.04, 0.036 + o.waveHeightM * 0.0055));
+      const baseScale = Math.min(0.056, Math.max(0.036, 0.033 + o.waveHeightM * 0.0045));
       sprite.scale.set(baseScale, baseScale, 1);
       sprite.userData = { kind: "ocean", index: idx };
       group.add(sprite);
       h.oceanSprites!.push({ sprite, baseScale });
 
-      const bearing = o.currentVelKmh > 0.2 ? o.currentDirDeg : o.waveDirDeg;
-      const lenDeg = Math.min(5.8, Math.max(2.3, o.waveHeightM * 1.1));
-      const [lat2, lng2] = offsetLatLng(o.lat, o.lng, bearing, lenDeg);
-      const [x1, y1, z1] = latLngToVector3(o.lat, o.lng, EARTH_RADIUS + 0.011);
-      const [x2, y2, z2] = latLngToVector3(lat2, lng2, EARTH_RADIUS + 0.013);
-      linePos.push(x1, y1, z1, x2, y2, z2);
+      // Live measured ocean current vector from Open-Meteo (ocean_current_direction is flow-TO bearing!)
+      if (o.currentVelKmh >= 0.15) {
+        const thermal = getCurrentThermalColor(o.seaSurfaceTempC);
+        const vecColor = new THREE.Color(thermal.hex);
+        const lenDeg = Math.min(6.2, Math.max(2.0, 1.5 + o.currentVelKmh * 1.65));
+        const [midLat, midLng] = offsetLatLng(o.lat, o.lng, o.currentDirDeg, lenDeg * 0.52);
+        const [endLat, endLng] = offsetLatLng(o.lat, o.lng, o.currentDirDeg, lenDeg);
+
+        const [x1, y1, z1] = latLngToVector3(o.lat, o.lng, EARTH_RADIUS + 0.0105);
+        const [xm, ym, zm] = latLngToVector3(midLat, midLng, EARTH_RADIUS + 0.0112);
+        const [x2, y2, z2] = latLngToVector3(endLat, endLng, EARTH_RADIUS + 0.0115);
+        const p1 = new THREE.Vector3(x1, y1, z1);
+        const pm = new THREE.Vector3(xm, ym, zm);
+        const p2 = new THREE.Vector3(x2, y2, z2);
+
+        // Arrowhead wings at tip
+        const [lwLat, lwLng] = offsetLatLng(endLat, endLng, (o.currentDirDeg + 150) % 360, 0.85);
+        const [rwLat, rwLng] = offsetLatLng(endLat, endLng, (o.currentDirDeg + 210) % 360, 0.85);
+        const [lx, ly, lz] = latLngToVector3(lwLat, lwLng, EARTH_RADIUS + 0.011);
+        const [rx, ry, rz] = latLngToVector3(rwLat, rwLng, EARTH_RADIUS + 0.011);
+
+        linePos.push(
+          x1, y1, z1, xm, ym, zm,
+          xm, ym, zm, x2, y2, z2,
+          x2, y2, z2, lx, ly, lz,
+          x2, y2, z2, rx, ry, rz
+        );
+        for (let s = 0; s < 8; s++) {
+          lineCol.push(vecColor.r, vecColor.g, vecColor.b);
+        }
+
+        // Animated droplet streak gliding along the measured vector
+        flowTracks.push({
+          pts: [p1, pm, p2],
+          speed: 0.22 + Math.min(0.65, o.currentVelKmh * 0.16),
+          phase: (idx * 0.29) % 1,
+          color: vecColor.clone().lerp(new THREE.Color("#ffffff"), 0.22),
+        });
+      }
     });
 
     const lineGeo = new THREE.BufferGeometry();
     lineGeo.setAttribute("position", new THREE.Float32BufferAttribute(linePos, 3));
+    lineGeo.setAttribute("color", new THREE.Float32BufferAttribute(lineCol, 3));
     streamGroup.add(
       new THREE.LineSegments(
         lineGeo,
-        new THREE.LineBasicMaterial({ color: 0x2dd4bf, transparent: true, opacity: 0.52 })
+        new THREE.LineBasicMaterial({
+          vertexColors: true,
+          transparent: true,
+          opacity: 0.56,
+          depthWrite: false,
+        })
       )
     );
+
+    // Build animated luminous current particle streaks
+    const trailCount = 5;
+    const totalPts = flowTracks.length * trailCount;
+    const partPositions = new Float32Array(totalPts * 3);
+    const partColors = new Float32Array(totalPts * 3);
+
+    for (let i = 0; i < flowTracks.length; i++) {
+      const c = flowTracks[i].color;
+      for (let t = 0; t < trailCount; t++) {
+        const fade = Math.pow(1 - t / trailCount, 1.35);
+        const idx3 = (i * trailCount + t) * 3;
+        partColors[idx3] = c.r * fade;
+        partColors[idx3 + 1] = c.g * fade;
+        partColors[idx3 + 2] = c.b * fade;
+      }
+    }
+
+    const flowGeo = new THREE.BufferGeometry();
+    flowGeo.setAttribute("position", new THREE.BufferAttribute(partPositions, 3));
+    flowGeo.setAttribute("color", new THREE.BufferAttribute(partColors, 3));
+    const flowMat = new THREE.PointsMaterial({
+      map: h.windDropSprite,
+      vertexColors: true,
+      size: 0.02,
+      transparent: true,
+      opacity: 0.92,
+      blending: THREE.AdditiveBlending,
+      depthWrite: false,
+      sizeAttenuation: true,
+    });
+    streamGroup.add(new THREE.Points(flowGeo, flowMat));
+
+    h.currentFlow = {
+      geo: flowGeo,
+      mat: flowMat,
+      tracks: flowTracks.map(({ pts, speed, phase }) => ({ pts, speed, phase })),
+      trailCount,
+    };
   }, [ocean]);
 
   // 6. Rebuild Air Quality 3D Pillars (Vertical Alpha-Gradient) / Compact Bubbles + AQI Badges

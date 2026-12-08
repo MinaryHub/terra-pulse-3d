@@ -2389,3 +2389,10 @@ button {
   }
 }
 
+.dock-btn.is-active.tone-current {
+  border-color: rgba(251, 146, 60, 0.55);
+  background: linear-gradient(135deg, rgba(251, 146, 60, 0.2), rgba(56, 189, 248, 0.18));
+  color: #fed7aa;
+}
+
+

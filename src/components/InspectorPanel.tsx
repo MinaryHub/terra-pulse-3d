@@ -32,6 +32,7 @@ import {
   haversineKm,
   timeAgoKo,
 } from "@/lib/geo";
+import { getCurrentThermalColor } from "@/lib/oceanCurrents";
 import { UI_TEXT, type Lang } from "@/lib/i18n";
 import type {
   AirQualityCluster,
@@ -407,6 +408,7 @@ export default function InspectorPanel({
 
     if (selected.kind === "ocean") {
       const o = selected.data;
+      const thermal = getCurrentThermalColor(o.seaSurfaceTempC);
       const seaState =
         o.waveHeightM < 1.25
           ? "잔잔함"
@@ -421,7 +423,15 @@ export default function InspectorPanel({
             <span className="hero-pill mono" style={{ color: "#2dd4bf", background: "rgba(45,212,191,0.16)" }}>
               <OceanWaveIcon size={15} color="#2dd4bf" /> 파고 {o.waveHeightM.toFixed(2)} m
             </span>
-            <span className="hero-tag">{seaState}</span>
+            <span
+              className="hero-pill mono"
+              style={{ color: thermal.hex, background: `${thermal.hex}22` }}
+            >
+              {thermal.labelKo} {o.currentVelKmh} km/h
+            </span>
+            <span className="hero-tag">
+              {o.seaSurfaceTempC != null ? `수온 ${o.seaSurfaceTempC.toFixed(1)}°C` : seaState}
+            </span>
           </div>
           <h2 className="inspector-title">
             {o.nameKo} <span className="title-sub">{o.name}</span>
@@ -738,18 +748,22 @@ export default function InspectorPanel({
 
         {(inspect?.marine || selected.kind === "ocean") && (
           <section className="inspector-section">
-            <h3 className="section-label">해양 모델 (파고 · 해류 · 너울)</h3>
+            <h3 className="section-label">해양 모델 (파고 · 실시간 해류 · 수온)</h3>
             <WindCompassDial
               deg={
-                inspect?.marine?.waveDirDeg ??
-                (selected.kind === "ocean" ? selected.data.waveDirDeg : 0)
+                inspect?.marine?.currentDirDeg ??
+                (selected.kind === "ocean" ? selected.data.currentDirDeg : inspect?.marine?.waveDirDeg ?? 0)
               }
               speedKmh={
                 inspect?.marine?.currentVelKmh ??
                 (selected.kind === "ocean" ? selected.data.currentVelKmh : 0)
               }
-              label="파향 · 표층 해류"
-              accent="#2dd4bf"
+              label="표층 해류 흐름"
+              accent={
+                selected.kind === "ocean"
+                  ? getCurrentThermalColor(selected.data.seaSurfaceTempC).hex
+                  : "#2dd4bf"
+              }
             />
             <div className="metric-grid">
               <div className="metric-cell">
@@ -778,13 +792,25 @@ export default function InspectorPanel({
               </div>
               <div className="metric-cell">
                 <span className="metric-k">
-                  <Compass size={12} /> 너울 파고
+                  <Compass size={12} />{" "}
+                  {selected.kind === "ocean" && selected.data.seaSurfaceTempC != null
+                    ? "해수면 수온 (SST)"
+                    : "너울 파고"}
                 </span>
-                <strong className="metric-v mono">
-                  {inspect?.marine?.swellHeightM !== null &&
-                  inspect?.marine?.swellHeightM !== undefined
-                    ? `${inspect.marine.swellHeightM.toFixed(2)} m`
-                    : "—"}
+                <strong
+                  className="metric-v mono"
+                  style={
+                    selected.kind === "ocean" && selected.data.seaSurfaceTempC != null
+                      ? { color: getCurrentThermalColor(selected.data.seaSurfaceTempC).hex }
+                      : undefined
+                  }
+                >
+                  {selected.kind === "ocean" && selected.data.seaSurfaceTempC != null
+                    ? `${selected.data.seaSurfaceTempC.toFixed(1)}°C`
+                    : inspect?.marine?.swellHeightM !== null &&
+                        inspect?.marine?.swellHeightM !== undefined
+                      ? `${inspect.marine.swellHeightM.toFixed(2)} m`
+                      : "—"}
                 </strong>
               </div>
               <div className="metric-cell">

@@ -382,3 +382,25 @@ export function TectonicIcon({ size = 16, className, color }: IconProps) {
   );
 }
 
+/** Flowing directional ocean current streamlines icon */
+export function CurrentFlowIcon({ size = 18, className, color }: IconProps) {
+  return (
+    <svg
+      width={size}
+      height={size}
+      viewBox="0 0 24 24"
+      fill="none"
+      stroke={color ?? "currentColor"}
+      strokeWidth="1.9"
+      strokeLinecap="round"
+      strokeLinejoin="round"
+      className={className}
+      aria-hidden="true"
+    >
+      <path d="M3 8c3.2-2.2 6.8-2.2 10 0s6.2 1.8 8 0" />
+      <path d="M18.2 5.8 21 8l-2.8 2.2" />
+      <path d="M3 16c3.2 2.2 6.8 2.2 10 0s6.2-1.8 8 0" opacity="0.78" />
+      <path d="M18.2 13.8 21 16l-2.8 2.2" opacity="0.78" />
+    </svg>
+  );
+}

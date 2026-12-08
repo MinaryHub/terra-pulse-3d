@@ -38,6 +38,7 @@ interface OpenMeteoMarineItem {
     wave_period?: number | null;
     ocean_current_velocity?: number | null;
     ocean_current_direction?: number | null;
+    sea_surface_temperature?: number | null;
   };
 }
 
@@ -62,7 +63,7 @@ export async function GET() {
   const staleSeconds = 1200;
 
   const result = await cachedFetch<WeatherOceanPayload>({
-    key: "open-meteo:global-weather-ocean:v2",
+    key: "open-meteo:global-weather-ocean:v3",
     ttlSeconds,
     staleSeconds,
     fetcher: async () => {
@@ -78,7 +79,7 @@ export async function GET() {
       const oLngs = GLOBAL_OCEAN_ANCHORS.map((a) => a.lng).join(",");
       const marineUrl =
         `https://marine-api.open-meteo.com/v1/marine?latitude=${oLats}&longitude=${oLngs}` +
-        `&current=wave_height,wave_direction,wave_period,ocean_current_velocity,ocean_current_direction` +
+        `&current=wave_height,wave_direction,wave_period,ocean_current_velocity,ocean_current_direction,sea_surface_temperature` +
         `&timezone=GMT`;
 
       const [wRaw, oRaw] = await Promise.all([
@@ -146,6 +147,10 @@ export async function GET() {
           wavePeriodS: Math.round((cur.wave_period ?? 0) * 10) / 10,
           currentVelKmh: Math.round((cur.ocean_current_velocity ?? 0) * 10) / 10,
           currentDirDeg: Math.round(cur.ocean_current_direction ?? 0),
+          seaSurfaceTempC:
+            typeof cur.sea_surface_temperature === "number"
+              ? Math.round(cur.sea_surface_temperature * 10) / 10
+              : null,
         });
       }
 
@@ -156,7 +161,7 @@ export async function GET() {
       return {
         weather,
         ocean,
-        modelInfo: "Open-Meteo (ECMWF IFS · NOAA GFS · Marine WAM · +24h 예보)",
+        modelInfo: "Open-Meteo (ECMWF IFS · NOAA GFS · Marine WAM · 실시간 해류/수온)",
       };
     },
     fallback: getFallbackWeatherOcean,

@@ -4,6 +4,7 @@ import React, { useState } from "react";
 import { Cloud, History, SlidersHorizontal, Star } from "lucide-react";
 import {
   AirDustIcon,
+  CurrentFlowIcon,
   DayNightIcon,
   DisasterHazardIcon,
   GlobeSpinIcon,
@@ -264,6 +265,15 @@ export default function LayerDock({
               <span>6.0+</span>
             </div>
             <div className="legend-group">
+              <span className="legend-title">{t.currents}</span>
+              <span className="legend-swatch" style={{ background: "#fb923c" }} />
+              <span>{isEn ? "Warm" : "난류"}</span>
+              <span className="legend-swatch" style={{ background: "#2dd4bf" }} />
+              <span>{isEn ? "Mild" : "온대"}</span>
+              <span className="legend-swatch" style={{ background: "#38bdf8" }} />
+              <span>{isEn ? "Cold" : "한류"}</span>
+            </div>
+            <div className="legend-group">
               <span className="legend-title">PM2.5</span>
               <span className="legend-swatch" style={{ background: "#22c55e" }} />
               <span>{isEn ? "Good" : "좋음"}</span>
@@ -325,6 +335,18 @@ export default function LayerDock({
           <OceanWaveIcon size={18} />
           <span className="dock-text">{t.ocean}</span>
           <span className="dock-count mono">{oceanCount}</span>
+        </button>
+
+        <button
+          id="layer-currents"
+          type="button"
+          className={`dock-btn ${layers.currents ? "is-active tone-current" : ""}`}
+          onClick={() => onToggleLayer("currents")}
+          aria-pressed={layers.currents}
+          title={isEn ? "Real-time Ocean Currents (Warm/Cold)" : "실시간 글로벌 해류 (난류·한류)"}
+        >
+          <CurrentFlowIcon size={18} />
+          <span className="dock-text">{t.currents}</span>
         </button>
 
         <button

@@ -80,6 +80,7 @@ export default function TerraPulseApp() {
     disasters: true,
     weather: true,
     ocean: true,
+    currents: true,
     airQuality: true,
     tectonic: true,
     dayNight: true,
@@ -202,6 +203,7 @@ export default function TerraPulseApp() {
           disasters: set.has("d"),
           weather: set.has("w"),
           ocean: set.has("o"),
+          currents: set.has("c") || set.has("o"),
           airQuality: set.has("a"),
           tectonic: set.has("t"),
         }));
@@ -600,6 +602,7 @@ export default function TerraPulseApp() {
     if (layers.disasters) activeCodes.push("d");
     if (layers.weather) activeCodes.push("w");
     if (layers.ocean) activeCodes.push("o");
+    if (layers.currents) activeCodes.push("c");
     if (layers.airQuality) activeCodes.push("a");
     if (layers.tectonic) activeCodes.push("t");
 

@@ -128,6 +128,7 @@ export function getFallbackWeatherOcean(): WeatherOceanPayload {
       wavePeriodS: 8 + (idx % 6),
       currentVelKmh: Math.round((0.8 + (idx % 4) * 0.45) * 10) / 10,
       currentDirDeg: (idx * 41 + 90) % 360,
+      seaSurfaceTempC: Math.round((Math.cos((a.lat * Math.PI) / 180) * 26 + 2) * 10) / 10,
     })),
   };
 }

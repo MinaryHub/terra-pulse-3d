@@ -90,6 +90,7 @@ export interface OceanNode {
   wavePeriodS: number;
   currentVelKmh: number;
   currentDirDeg: number;
+  seaSurfaceTempC?: number | null;
 }
 
 export interface WeatherOceanPayload {
@@ -182,6 +183,7 @@ export interface LayerVisibility {
   disasters: boolean;
   weather: boolean;
   ocean: boolean;
+  currents: boolean;
   airQuality: boolean;
   tectonic: boolean;
   dayNight: boolean;

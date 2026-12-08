@@ -10,6 +10,7 @@ export const UI_TEXT: Record<
     disasters: string;
     weather: string;
     ocean: string;
+    currents: string;
     air: string;
     maxQuake: string;
     maxWave: string;
@@ -38,6 +39,7 @@ export const UI_TEXT: Record<
     disasters: "재해",
     weather: "기상",
     ocean: "해양",
+    currents: "해류",
     air: "대기질",
     maxQuake: "최대 지진",
     maxWave: "최고 파고",
@@ -65,6 +67,7 @@ export const UI_TEXT: Record<
     disasters: "Hazards",
     weather: "Weather",
     ocean: "Ocean",
+    currents: "Currents",
     air: "Air Quality",
     maxQuake: "Max Quake",
     maxWave: "Max Wave",
