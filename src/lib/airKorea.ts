@@ -112,7 +112,7 @@ async function getDynamicStationCoords(encodedKey: string): Promise<Map<string, 
       const url =
         `https://apis.data.go.kr/B552584/MsrstnInfoInqireSvc/getMsrstnList` +
         `?serviceKey=${encodedKey}&returnType=json&numOfRows=1000&pageNo=1`;
-      const json = await fetchJsonTimeout<AirKoreaResponse<AirKoreaStationItem>>(url, 10000);
+      const json = await fetchJsonTimeout<AirKoreaResponse<AirKoreaStationItem>>(url, 4500);
       const items = json?.response?.body?.items;
       if (!Array.isArray(items) || items.length === 0) return [];
 
@@ -188,10 +188,12 @@ export async function fetchKoreaAirQuality(): Promise<KoreaAirResult> {
           `?serviceKey=${encodedKey}&returnType=json&numOfRows=1000&pageNo=1` +
           `&sidoName=${encodeURIComponent("전국")}&ver=1.3`;
 
-        const [measureJson, coordMap] = await Promise.all([
-          fetchJsonTimeout<AirKoreaResponse<AirKoreaMeasureItem>>(measureUrl, 13000),
+        const [measureSettled, coordSettled] = await Promise.allSettled([
+          fetchJsonTimeout<AirKoreaResponse<AirKoreaMeasureItem>>(measureUrl, 6000),
           getDynamicStationCoords(encodedKey),
         ]);
+        const measureJson = measureSettled.status === "fulfilled" ? measureSettled.value : null;
+        const coordMap = coordSettled.status === "fulfilled" ? coordSettled.value : new Map<string, [number, number]>();
 
         const resultCode = measureJson?.response?.header?.resultCode;
         const items = measureJson?.response?.body?.items;
@@ -378,7 +380,7 @@ export async function fetchKoreaAirQuality(): Promise<KoreaAirResult> {
         `https://air-quality-api.open-meteo.com/v1/air-quality?latitude=${lats}&longitude=${lngs}` +
         `&current=pm2_5,pm10,ozone,nitrogen_dioxide,sulphur_dioxide,carbon_monoxide&timezone=Asia%2FSeoul`;
 
-      const raw = await fetchJsonTimeout<OpenMeteoAirItem | OpenMeteoAirItem[]>(url, 10000);
+      const raw = await fetchJsonTimeout<OpenMeteoAirItem | OpenMeteoAirItem[]>(url, 5500);
       if (!raw) throw new Error("Open-Meteo Air Quality unavailable");
       const arr = Array.isArray(raw) ? raw : [raw];
 

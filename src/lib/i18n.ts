@@ -29,11 +29,17 @@ export const UI_TEXT: Record<
     webglLostTitle: string;
     webglLostDesc: string;
     webglRestoreBtn: string;
+    globeLoading: string;
+    globeErrorTitle: string;
+    globeErrorWebgl: string;
+    globeErrorTimeout: string;
+    globeErrorGeneric: string;
+    globeRetryBtn: string;
   }
 > = {
   ko: {
     subtitle: "실시간 지구 환경 · 재해 관측",
-    searchPlaceholder: "도시 · 해역 · 위경도 검색 (예: 서울, 도쿄, 35.6, 139.7)",
+    searchPlaceholder: "도시 · 해역 · 좌표 (서울, 35.6, 139.7)",
     liveAlerts: "실시간 특보",
     quakes: "지진",
     disasters: "재해",
@@ -58,10 +64,19 @@ export const UI_TEXT: Record<
     webglLostTitle: "3D 그래픽 컨텍스트가 일시 중단되었습니다",
     webglLostDesc: "모바일 절전 또는 백그라운드 전환으로 WebGL이 해제되었습니다.",
     webglRestoreBtn: "3D 지구본 복구하기",
+    globeLoading: "고정밀 50m 3D 지구본 텔레메트리 엔진 초기화 중...",
+    globeErrorTitle: "3D 지구본 엔진 초기화 실패",
+    globeErrorWebgl:
+      "WebGL 그래픽 컨텍스트를 생성하지 못했습니다. 브라우저 하드웨어 가속을 확인하거나 다시 시도해 주세요.",
+    globeErrorTimeout:
+      "3D 엔진 초기화 시간이 초과되었습니다. 네트워크 또는 그래픽 장치 상태를 확인한 뒤 다시 시도해 주세요.",
+    globeErrorGeneric:
+      "3D 지구본 초기화 중 오류가 발생했습니다. 상단 지표·언어 전환·실시간 특보는 계속 사용할 수 있습니다.",
+    globeRetryBtn: "3D 엔진 다시 시도",
   },
   en: {
     subtitle: "Global Real-Time Earth Telemetry",
-    searchPlaceholder: "Search city, ocean, or coords (e.g. Seoul, Tokyo, 35.6, 139.7)",
+    searchPlaceholder: "City, ocean, coords (Seoul, 35.6)",
     liveAlerts: "Live Feed",
     quakes: "Quakes",
     disasters: "Hazards",
@@ -86,5 +101,14 @@ export const UI_TEXT: Record<
     webglLostTitle: "3D Graphics Context Paused",
     webglLostDesc: "WebGL was suspended while the tab was in the background.",
     webglRestoreBtn: "Restore 3D Globe",
+    globeLoading: "Initializing 50m 3D Earth telemetry engine...",
+    globeErrorTitle: "3D Globe Engine Initialization Failed",
+    globeErrorWebgl:
+      "Could not create a WebGL graphics context. Check browser hardware acceleration or try again.",
+    globeErrorTimeout:
+      "3D engine initialization timed out. Check your network or graphics device and retry.",
+    globeErrorGeneric:
+      "An error occurred while initializing the 3D globe. Top metrics, language toggle, and live feeds remain available.",
+    globeRetryBtn: "Retry 3D Engine",
   },
 };

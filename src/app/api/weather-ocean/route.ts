@@ -42,7 +42,7 @@ interface OpenMeteoMarineItem {
   };
 }
 
-async function fetchJsonWithTimeout<T>(url: string, timeoutMs = 12000): Promise<T> {
+async function fetchJsonWithTimeout<T>(url: string, timeoutMs = 6500): Promise<T> {
   const controller = new AbortController();
   const timer = setTimeout(() => controller.abort(), timeoutMs);
   try {
@@ -82,11 +82,13 @@ export async function GET() {
         `&current=wave_height,wave_direction,wave_period,ocean_current_velocity,ocean_current_direction,sea_surface_temperature` +
         `&timezone=GMT`;
 
-      const [wRaw, oRaw] = await Promise.all([
+      const [wSettled, oSettled] = await Promise.allSettled([
         fetchJsonWithTimeout<OpenMeteoForecastItem | OpenMeteoForecastItem[]>(weatherUrl),
         fetchJsonWithTimeout<OpenMeteoMarineItem | OpenMeteoMarineItem[]>(marineUrl),
       ]);
 
+      const wRaw = wSettled.status === "fulfilled" ? wSettled.value : [];
+      const oRaw = oSettled.status === "fulfilled" ? oSettled.value : [];
       const wArr = Array.isArray(wRaw) ? wRaw : [wRaw];
       const oArr = Array.isArray(oRaw) ? oRaw : [oRaw];
 
@@ -158,9 +160,12 @@ export async function GET() {
         throw new Error("Empty Open-Meteo response");
       }
 
+      const fallbackPayload =
+        weather.length === 0 || ocean.length === 0 ? getFallbackWeatherOcean() : null;
+
       return {
-        weather,
-        ocean,
+        weather: weather.length > 0 ? weather : (fallbackPayload?.weather ?? []),
+        ocean: ocean.length > 0 ? ocean : (fallbackPayload?.ocean ?? []),
         modelInfo: "Open-Meteo (ECMWF IFS · NOAA GFS · Marine WAM · 실시간 해류/수온)",
       };
     },

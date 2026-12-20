@@ -153,62 +153,67 @@ export async function GET() {
     ttlSeconds,
     staleSeconds,
     fetcher: async () => {
-      const controller = new AbortController();
-      const timer = setTimeout(() => controller.abort(), 11000);
-      try {
-        // Fetch global volcanoes/storms/icebergs separately from recent wildfires
-        // so US IRWIN wildfire/prescribed-burn volume never crowds out global hazards.
-        const [hazardsRes, firesRes] = await Promise.all([
-          fetch(
-            "https://eonet.gsfc.nasa.gov/api/v3/events?status=open&category=volcanoes,severeStorms,seaLakeIce&limit=45",
-            {
-              signal: controller.signal,
-              headers: { "User-Agent": "TerraPulse3D/1.0" },
-              cache: "no-store",
-            }
-          ),
-          fetch(
-            "https://eonet.gsfc.nasa.gov/api/v3/events?status=open&category=wildfires&days=21&limit=80",
-            {
-              signal: controller.signal,
-              headers: { "User-Agent": "TerraPulse3D/1.0" },
-              cache: "no-store",
-            }
-          ),
-        ]);
-
-        if (!hazardsRes.ok && !firesRes.ok) {
-          throw new Error(`NASA EONET HTTP ${hazardsRes.status}/${firesRes.status}`);
+      const fetchWithTimeout = async (url: string, timeoutMs: number): Promise<Response> => {
+        const controller = new AbortController();
+        const timer = setTimeout(() => controller.abort(), timeoutMs);
+        try {
+          return await fetch(url, {
+            signal: controller.signal,
+            headers: { "User-Agent": "TerraPulse3D/1.0" },
+            cache: "no-store",
+          });
+        } finally {
+          clearTimeout(timer);
         }
+      };
 
-        const hazardsJson: EonetResponse = hazardsRes.ok ? await hazardsRes.json() : {};
-        const firesJson: EonetResponse = firesRes.ok ? await firesRes.json() : {};
+      // Fetch global volcanoes/storms/icebergs separately from recent wildfires
+      // so US IRWIN wildfire/prescribed-burn volume never crowds out global hazards.
+      const [hazardsSettled, firesSettled] = await Promise.allSettled([
+        fetchWithTimeout(
+          "https://eonet.gsfc.nasa.gov/api/v3/events?status=open&category=volcanoes,severeStorms,seaLakeIce&limit=45",
+          6000
+        ),
+        fetchWithTimeout(
+          "https://eonet.gsfc.nasa.gov/api/v3/events?status=open&category=wildfires&days=21&limit=80",
+          6000
+        ),
+      ]);
 
-        const rawHazards = Array.isArray(hazardsJson.events) ? hazardsJson.events : [];
-        const rawFires = Array.isArray(firesJson.events) ? firesJson.events : [];
+      const hazardsRes = hazardsSettled.status === "fulfilled" ? hazardsSettled.value : null;
+      const firesRes = firesSettled.status === "fulfilled" ? firesSettled.value : null;
 
-        const nonFireEvents = parseEonetEvents(rawHazards);
-        const realWildfires = parseEonetEvents(rawFires, {
-          excludePrescribed: true,
-          maxAgeDays: 21,
-        }).slice(0, 25);
-
-        // Deduplicate by event ID just in case
-        const seen = new Set<string>();
-        const combined: DisasterEvent[] = [];
-        for (const ev of [...nonFireEvents, ...realWildfires]) {
-          if (seen.has(ev.id)) continue;
-          seen.add(ev.id);
-          combined.push(ev);
-        }
-
-        return {
-          events: combined,
-          rawCount: rawHazards.length + rawFires.length,
-        };
-      } finally {
-        clearTimeout(timer);
+      if ((!hazardsRes || !hazardsRes.ok) && (!firesRes || !firesRes.ok)) {
+        throw new Error(
+          `NASA EONET unavailable (${hazardsRes?.status ?? "err"}/${firesRes?.status ?? "err"})`
+        );
       }
+
+      const hazardsJson: EonetResponse = hazardsRes?.ok ? await hazardsRes.json() : {};
+      const firesJson: EonetResponse = firesRes?.ok ? await firesRes.json() : {};
+
+      const rawHazards = Array.isArray(hazardsJson.events) ? hazardsJson.events : [];
+      const rawFires = Array.isArray(firesJson.events) ? firesJson.events : [];
+
+      const nonFireEvents = parseEonetEvents(rawHazards);
+      const realWildfires = parseEonetEvents(rawFires, {
+        excludePrescribed: true,
+        maxAgeDays: 21,
+      }).slice(0, 25);
+
+      // Deduplicate by event ID just in case
+      const seen = new Set<string>();
+      const combined: DisasterEvent[] = [];
+      for (const ev of [...nonFireEvents, ...realWildfires]) {
+        if (seen.has(ev.id)) continue;
+        seen.add(ev.id);
+        combined.push(ev);
+      }
+
+      return {
+        events: combined,
+        rawCount: rawHazards.length + rawFires.length,
+      };
     },
     fallback: () => {
       const fb = getFallbackDisasters();

@@ -51,7 +51,7 @@ export async function GET() {
         `?serviceKey=${encodedKey}&numOfRows=10&pageNo=1&dataType=JSON&stnId=108&fromTmFc=${ymd}&toTmFc=${ymd}`;
 
       const controller = new AbortController();
-      const timer = setTimeout(() => controller.abort(), 9000);
+      const timer = setTimeout(() => controller.abort(), 5000);
       try {
         const res = await fetch(url, { signal: controller.signal, cache: "no-store" });
         if (!res.ok) return [];

@@ -1,8 +1,8 @@
 "use client";
 
 import React, { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import dynamic from "next/dynamic";
 import { AlertTriangle, X } from "lucide-react";
+import GlobeViewport from "./GlobeViewport";
 import TopBar from "./TopBar";
 import LayerDock from "./LayerDock";
 import EventFeedDrawer from "./EventFeedDrawer";
@@ -13,6 +13,7 @@ import ZoomControls from "./ZoomControls";
 import TelemetryHud from "./TelemetryHud";
 import TimelinePlayer, { type TimelineMode } from "./TimelinePlayer";
 import { exportGlobeSnapshot } from "@/lib/snapshot";
+import { fetchJsonWithTimeout, FetchTimeoutError } from "@/lib/fetchWithTimeout";
 import { haversineKm } from "@/lib/geo";
 import type { Lang } from "@/lib/i18n";
 import type { KoreaAlertItem } from "@/app/api/korea-alerts/route";
@@ -32,16 +33,6 @@ import type {
   ZoomCommand,
 } from "@/types/telemetry";
 
-const EarthGlobe = dynamic(() => import("./EarthGlobe"), {
-  ssr: false,
-  loading: () => (
-    <div className="globe-loading">
-      <div className="globe-spinner" />
-      <p>고정밀 50m 3D 지구본 텔레메트리 엔진 초기화 중...</p>
-    </div>
-  ),
-});
-
 interface FeedMeta {
   source: string;
   status: DataSourceStatus;
@@ -51,10 +42,18 @@ interface FeedMeta {
   returnedCount: number;
 }
 
+const FEED_TIMEOUTS = {
+  koreaAlerts: 5000,
+  earthquakes: 6000,
+  weatherOcean: 7000,
+  disasters: 7000,
+  airQuality: 8000,
+} as const;
+
 const DEFAULT_META: FeedMeta = {
   source: "수신 대기 중",
   status: "cached",
-  updatedAt: new Date().toISOString(),
+  updatedAt: "",
   ttlSeconds: 60,
   rawCount: 0,
   returnedCount: 0,
@@ -62,7 +61,7 @@ const DEFAULT_META: FeedMeta = {
 
 const PINS_STORAGE_KEY = "terrapulse_saved_pins_v1";
 
-function loadInitialPins(): SavedPin[] {
+function readStoredPins(): SavedPin[] {
   if (typeof window === "undefined") return [];
   try {
     const raw = window.localStorage.getItem(PINS_STORAGE_KEY);
@@ -152,8 +151,14 @@ export default function TerraPulseApp() {
   const [quakeReplayProgress, setQuakeReplayProgress] = useState(1);
   const [forecastIndex, setForecastIndex] = useState(0);
 
-  // Saved pins (localStorage), Compare slots, GPS & Snapshot UI state
-  const [savedPins, setSavedPins] = useState<SavedPin[]>(loadInitialPins);
+  // Saved pins (localStorage hydrated after mount to avoid SSR mismatch), Compare slots, GPS & Snapshot UI state
+  const [savedPins, setSavedPins] = useState<SavedPin[]>([]);
+  useEffect(() => {
+    const stored = readStoredPins();
+    if (stored.length > 0) {
+      queueMicrotask(() => setSavedPins(stored));
+    }
+  }, []);
   const [compareA, setCompareA] = useState<CompareLocation | null>(null);
   const [compareB, setCompareB] = useState<CompareLocation | null>(null);
   const [compareOpen, setCompareOpen] = useState(false);
@@ -241,126 +246,224 @@ export default function TerraPulseApp() {
     return () => window.removeEventListener("keydown", onKeyDown);
   }, [triggerZoom]);
 
-  // Live visibility-aware polling for all 4 telemetry feeds
+  const langRef = useRef<Lang>(lang);
   useEffect(() => {
-    let active = true;
-    const fetchQuakes = async () => {
-      try {
-        const res = await fetch(`/api/earthquakes?window=${quakeWindow}&minMag=${minMag}`);
-        if (!res.ok) return;
-        const json = (await res.json()) as ApiEnvelope<EarthquakeEvent[]>;
-        if (!active) return;
-        setEarthquakes(json.data);
-        setQuakeMeta(json.meta);
-      } catch {
-        // Keep previous data
-      }
-    };
-    void fetchQuakes();
-    const id = setInterval(() => {
-      if (document.visibilityState === "visible") void fetchQuakes();
-    }, 60_000);
-    return () => {
-      active = false;
-      clearInterval(id);
-    };
+    langRef.current = lang;
+  }, [lang]);
+
+  const quakeParamsRef = useRef<{ window: QuakeWindow; minMag: number }>({
+    window: quakeWindow,
+    minMag,
+  });
+  useEffect(() => {
+    quakeParamsRef.current = { window: quakeWindow, minMag };
   }, [quakeWindow, minMag]);
 
-  useEffect(() => {
-    let active = true;
-    const fetchDisasters = async () => {
+  const loadedFeedsRef = useRef({
+    earthquakes: false,
+    disasters: false,
+    weatherOcean: false,
+    airQuality: false,
+  });
+  const quakeAbortRef = useRef<AbortController | null>(null);
+  const quakeFilterMountedRef = useRef(false);
+
+  const buildTimeoutMeta = useCallback((isTimeout: boolean): FeedMeta => {
+    const isEn = langRef.current === "en";
+    const source = isTimeout
+      ? isEn
+        ? "Timeout — retrying in background"
+        : "응답 시간 초과 — 백그라운드 재시도 대기"
+      : isEn
+        ? "Unavailable — retrying in background"
+        : "수신 지연 — 백그라운드 재시도 대기";
+    return {
+      source,
+      status: "fallback",
+      updatedAt: new Date().toISOString(),
+      ttlSeconds: 60,
+      rawCount: 0,
+      returnedCount: 0,
+    };
+  }, []);
+
+  const loadKoreaAlerts = useCallback(async (signal?: AbortSignal) => {
+    try {
+      const json = await fetchJsonWithTimeout<ApiEnvelope<KoreaAlertItem[]>>(
+        "/api/korea-alerts",
+        FEED_TIMEOUTS.koreaAlerts,
+        signal
+      );
+      if (signal?.aborted) return;
+      setKoreaAlerts(json.data);
+    } catch {
+      // Non-critical feed: silent fallback
+    }
+  }, []);
+
+  const loadEarthquakes = useCallback(
+    async (windowParam: QuakeWindow, magParam: number, externalSignal?: AbortSignal) => {
+      quakeAbortRef.current?.abort();
+      const controller = new AbortController();
+      quakeAbortRef.current = controller;
+
+      const onExternalAbort = () => controller.abort(externalSignal?.reason);
+      if (externalSignal) {
+        if (externalSignal.aborted) return;
+        externalSignal.addEventListener("abort", onExternalAbort, { once: true });
+      }
+
       try {
-        const res = await fetch("/api/disasters");
-        if (!res.ok) return;
-        const json = (await res.json()) as ApiEnvelope<DisasterEvent[]>;
-        if (!active) return;
+        const json = await fetchJsonWithTimeout<ApiEnvelope<EarthquakeEvent[]>>(
+          `/api/earthquakes?window=${windowParam}&minMag=${magParam}`,
+          FEED_TIMEOUTS.earthquakes,
+          controller.signal
+        );
+        if (controller.signal.aborted) return;
+        loadedFeedsRef.current.earthquakes = true;
+        setEarthquakes(json.data);
+        setQuakeMeta(json.meta);
+      } catch (err) {
+        if (controller.signal.aborted) return;
+        if (!loadedFeedsRef.current.earthquakes) {
+          setQuakeMeta(buildTimeoutMeta(err instanceof FetchTimeoutError));
+        }
+      } finally {
+        if (externalSignal) {
+          externalSignal.removeEventListener("abort", onExternalAbort);
+        }
+        if (quakeAbortRef.current === controller) {
+          quakeAbortRef.current = null;
+        }
+      }
+    },
+    [buildTimeoutMeta]
+  );
+
+  const loadDisasters = useCallback(
+    async (signal?: AbortSignal) => {
+      try {
+        const json = await fetchJsonWithTimeout<ApiEnvelope<DisasterEvent[]>>(
+          "/api/disasters",
+          FEED_TIMEOUTS.disasters,
+          signal
+        );
+        if (signal?.aborted) return;
+        loadedFeedsRef.current.disasters = true;
         setDisasters(json.data);
         setDisasterMeta(json.meta);
-      } catch {
-        // Keep previous data
+      } catch (err) {
+        if (signal?.aborted) return;
+        if (!loadedFeedsRef.current.disasters) {
+          setDisasterMeta(buildTimeoutMeta(err instanceof FetchTimeoutError));
+        }
       }
-    };
-    void fetchDisasters();
-    const id = setInterval(() => {
-      if (document.visibilityState === "visible") void fetchDisasters();
-    }, 300_000);
-    return () => {
-      active = false;
-      clearInterval(id);
-    };
-  }, []);
+    },
+    [buildTimeoutMeta]
+  );
 
-  useEffect(() => {
-    let active = true;
-    const fetchWeatherOcean = async () => {
+  const loadWeatherOcean = useCallback(
+    async (signal?: AbortSignal) => {
       try {
-        const res = await fetch("/api/weather-ocean");
-        if (!res.ok) return;
-        const json = (await res.json()) as ApiEnvelope<WeatherOceanPayload>;
-        if (!active) return;
+        const json = await fetchJsonWithTimeout<ApiEnvelope<WeatherOceanPayload>>(
+          "/api/weather-ocean",
+          FEED_TIMEOUTS.weatherOcean,
+          signal
+        );
+        if (signal?.aborted) return;
+        loadedFeedsRef.current.weatherOcean = true;
         setWeatherOcean(json.data);
         setWeatherMeta(json.meta);
-      } catch {
-        // Keep previous data
+      } catch (err) {
+        if (signal?.aborted) return;
+        if (!loadedFeedsRef.current.weatherOcean) {
+          setWeatherMeta(buildTimeoutMeta(err instanceof FetchTimeoutError));
+        }
       }
-    };
-    void fetchWeatherOcean();
-    const id = setInterval(() => {
-      if (document.visibilityState === "visible") void fetchWeatherOcean();
-    }, 300_000);
-    return () => {
-      active = false;
-      clearInterval(id);
-    };
-  }, []);
+    },
+    [buildTimeoutMeta]
+  );
 
-  useEffect(() => {
-    let active = true;
-    const fetchAirQuality = async () => {
+  const loadAirQuality = useCallback(
+    async (signal?: AbortSignal) => {
       try {
-        const res = await fetch("/api/air-quality");
-        if (!res.ok) return;
-        const json = (await res.json()) as ApiEnvelope<AirQualityPayload>;
-        if (!active) return;
+        const json = await fetchJsonWithTimeout<ApiEnvelope<AirQualityPayload>>(
+          "/api/air-quality",
+          FEED_TIMEOUTS.airQuality,
+          signal
+        );
+        if (signal?.aborted) return;
+        loadedFeedsRef.current.airQuality = true;
         setAirQuality(json.data);
         setAirMeta(json.meta);
-      } catch {
-        // Keep previous data
+      } catch (err) {
+        if (signal?.aborted) return;
+        if (!loadedFeedsRef.current.airQuality) {
+          setAirMeta(buildTimeoutMeta(err instanceof FetchTimeoutError));
+        }
       }
-    };
-    void fetchAirQuality();
-    const id = setInterval(() => {
-      if (document.visibilityState === "visible") void fetchAirQuality();
-    }, 300_000);
-    return () => {
-      active = false;
-      clearInterval(id);
-    };
-  }, []);
+    },
+    [buildTimeoutMeta]
+  );
 
-  // Poll KMA Korea Weather Alerts (active when DATA_GO_KR_API_KEY is configured)
+  // Progressive non-blocking bootstrap: each feed updates its own state immediately upon resolve.
+  // Promise.allSettled guarantees slow feeds (air-quality/disasters) never reject or block fast ones.
   useEffect(() => {
-    let active = true;
-    const fetchKoreaAlerts = async () => {
-      try {
-        const res = await fetch("/api/korea-alerts");
-        if (!res.ok) return;
-        const json = (await res.json()) as ApiEnvelope<KoreaAlertItem[]>;
-        if (!active) return;
-        setKoreaAlerts(json.data);
-      } catch {
-        // Silent fallback
+    const controller = new AbortController();
+    const { signal } = controller;
+
+    queueMicrotask(() => {
+      if (signal.aborted) return;
+      void Promise.allSettled([
+        loadKoreaAlerts(signal),
+        loadEarthquakes(quakeParamsRef.current.window, quakeParamsRef.current.minMag, signal),
+        loadWeatherOcean(signal),
+        loadDisasters(signal),
+        loadAirQuality(signal),
+      ]);
+    });
+
+    const quakePoll = setInterval(() => {
+      if (document.visibilityState === "visible") {
+        void loadEarthquakes(quakeParamsRef.current.window, quakeParamsRef.current.minMag, signal);
       }
-    };
-    void fetchKoreaAlerts();
-    const id = setInterval(() => {
-      if (document.visibilityState === "visible") void fetchKoreaAlerts();
+    }, 60_000);
+    const disastersPoll = setInterval(() => {
+      if (document.visibilityState === "visible") void loadDisasters(signal);
+    }, 300_000);
+    const weatherPoll = setInterval(() => {
+      if (document.visibilityState === "visible") void loadWeatherOcean(signal);
+    }, 300_000);
+    const airPoll = setInterval(() => {
+      if (document.visibilityState === "visible") void loadAirQuality(signal);
+    }, 300_000);
+    const alertsPoll = setInterval(() => {
+      if (document.visibilityState === "visible") void loadKoreaAlerts(signal);
     }, 600_000);
+
     return () => {
-      active = false;
-      clearInterval(id);
+      controller.abort();
+      clearInterval(quakePoll);
+      clearInterval(disastersPoll);
+      clearInterval(weatherPoll);
+      clearInterval(airPoll);
+      clearInterval(alertsPoll);
     };
-  }, []);
+  }, [loadKoreaAlerts, loadEarthquakes, loadWeatherOcean, loadDisasters, loadAirQuality]);
+
+  // Filter changes re-fetch ONLY earthquakes without touching slow telemetry feeds
+  useEffect(() => {
+    if (!quakeFilterMountedRef.current) {
+      quakeFilterMountedRef.current = true;
+      return;
+    }
+    const controller = new AbortController();
+    queueMicrotask(() => {
+      if (controller.signal.aborted) return;
+      void loadEarthquakes(quakeWindow, minMag, controller.signal);
+    });
+    return () => controller.abort();
+  }, [quakeWindow, minMag, loadEarthquakes]);
 
   // Threshold monitoring toast for user's saved favorite locations (zero-DB client check)
   useEffect(() => {
@@ -654,7 +757,7 @@ export default function TerraPulseApp() {
 
   return (
     <main className="app-shell">
-      <EarthGlobe
+      <GlobeViewport
         earthquakes={displayedEarthquakes}
         disasters={displayedDisasters}
         weather={displayedWeather}
@@ -686,7 +789,9 @@ export default function TerraPulseApp() {
       {koreaAlerts.length > 0 && !alertDismissed && (
         <div className="kma-alert-banner" role="alert">
           <AlertTriangle size={14} color="#fbbf24" />
-          <span className="kma-alert-badge mono">KMA 특보</span>
+          <span className="kma-alert-badge mono">
+            {lang === "en" ? "KMA Alert" : "KMA 특보"}
+          </span>
           <span className="kma-alert-text">
             {koreaAlerts[0].title} ({koreaAlerts[0].issuedAt})
           </span>
@@ -694,7 +799,7 @@ export default function TerraPulseApp() {
             type="button"
             className="kma-alert-close"
             onClick={() => setAlertDismissed(true)}
-            aria-label="특보 배너 닫기"
+            aria-label={lang === "en" ? "Dismiss alert banner" : "특보 배너 닫기"}
           >
             <X size={13} />
           </button>

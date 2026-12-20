@@ -45,7 +45,7 @@ export default function TelemetryHud({
       setClockText({ kst, utc });
     };
     updateClock();
-    const id = setInterval(updateClock, 15_000);
+    const id = setInterval(updateClock, 10_000);
     return () => clearInterval(id);
   }, []);
 

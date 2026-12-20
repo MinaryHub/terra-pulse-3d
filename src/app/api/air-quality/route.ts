@@ -1,5 +1,5 @@
 import { NextResponse } from "next/server";
-import { fetchKoreaAirQuality } from "@/lib/airKorea";
+import { fetchKoreaAirQuality, type KoreaAirResult } from "@/lib/airKorea";
 import { buildCdnHeaders, cachedFetch } from "@/lib/cache";
 import { getFallbackAirQuality } from "@/lib/fallbackData";
 import type {
@@ -82,22 +82,25 @@ export async function GET() {
   const ttlSeconds = 300; // 5 min Edge CDN cache
   const staleSeconds = 900;
 
-  const [globalResult, koreaResult] = await Promise.all([
+  const [globalSettled, koreaSettled] = await Promise.allSettled([
     cachedFetch<AirQualityPayload>({
       key: "sensor-community:global-aq:v2",
       ttlSeconds,
       staleSeconds,
       fetcher: async () => {
-        const [dustData, tempData] = await Promise.all([
+        const [dustSettled, tempSettled] = await Promise.allSettled([
           fetchJsonSafe<SensorCommunityItem[]>(
             "https://data.sensor.community/static/v2/data.dust.min.json",
-            16000
+            6500
           ),
           fetchJsonSafe<SensorCommunityItem[]>(
             "https://data.sensor.community/static/v2/data.temp.min.json",
-            16000
+            5500
           ),
         ]);
+
+        const dustData = dustSettled.status === "fulfilled" ? dustSettled.value : null;
+        const tempData = tempSettled.status === "fulfilled" ? tempSettled.value : null;
 
         if (!dustData || !Array.isArray(dustData) || dustData.length === 0) {
           throw new Error("Sensor.Community dust feed unavailable");
@@ -212,7 +215,7 @@ export async function GET() {
           }
           const pa = await fetchJsonSafe<PurpleResp>(
             "https://api.purpleair.com/v1/sensors?fields=latitude,longitude,pm2.5_10minute,temperature,humidity,pressure&location_type=0&max_age=1800",
-            8000,
+            4500,
             { "X-API-Key": purpleKey }
           );
           if (pa?.data && Array.isArray(pa.data)) {
@@ -284,6 +287,29 @@ export async function GET() {
     }),
     fetchKoreaAirQuality(),
   ]);
+
+  const nowIso = new Date().toISOString();
+  const globalResult =
+    globalSettled.status === "fulfilled"
+      ? globalSettled.value
+      : {
+          data: getFallbackAirQuality(),
+          status: "fallback" as const,
+          updatedAt: nowIso,
+          latencyMs: 0,
+        };
+
+  const koreaResult: KoreaAirResult =
+    koreaSettled.status === "fulfilled"
+      ? koreaSettled.value
+      : {
+          stations: [],
+          rawCount: 0,
+          source: "none",
+          status: "fallback",
+          updatedAt: nowIso,
+          latencyMs: 0,
+        };
 
   // Merge high-precision South Korea AirKorea / CAMS stations at the front,
   // removing overlapping coarse Sensor.Community cells inside South Korea

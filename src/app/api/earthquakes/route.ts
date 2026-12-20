@@ -48,7 +48,7 @@ export async function GET(request: NextRequest) {
     staleSeconds,
     fetcher: async () => {
       const controller = new AbortController();
-      const timeout = setTimeout(() => controller.abort(), 9000);
+      const timeout = setTimeout(() => controller.abort(), 6000);
       try {
         const res = await fetch(USGS_FEEDS[windowParam], {
           signal: controller.signal,

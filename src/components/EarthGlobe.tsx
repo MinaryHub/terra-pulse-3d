@@ -42,7 +42,7 @@ import type {
   ZoomCommand,
 } from "@/types/telemetry";
 
-interface EarthGlobeProps {
+export interface EarthGlobeProps {
   earthquakes: EarthquakeEvent[];
   disasters: DisasterEvent[];
   weather: WeatherNode[];
@@ -57,6 +57,9 @@ interface EarthGlobeProps {
   captureRef: React.MutableRefObject<(() => string | null) | null>;
   onSelect: (item: SelectedItem) => void;
   onTelemetry: (telemetry: CameraTelemetry) => void;
+  onReady?: () => void;
+  onInitError?: (kind: "webgl" | "generic", detail?: string) => void;
+  onRetry?: () => void;
 }
 
 interface HoverTooltip {
@@ -329,6 +332,52 @@ interface AirInstanceMeta {
   badgeSprite?: THREE.Sprite;
 }
 
+class WebGLInitError extends Error {
+  constructor(message: string) {
+    super(message);
+    this.name = "WebGLInitError";
+  }
+}
+
+function createSafeWebGLRenderer(): THREE.WebGLRenderer {
+  const attempts: THREE.WebGLRendererParameters[] = [
+    {
+      antialias: true,
+      alpha: true,
+      powerPreference: "high-performance",
+    },
+    {
+      antialias: false,
+      alpha: true,
+      powerPreference: "default",
+      failIfMajorPerformanceCaveat: false,
+    },
+  ];
+
+  let lastErr: unknown = null;
+  for (const params of attempts) {
+    let candidate: THREE.WebGLRenderer | null = null;
+    try {
+      candidate = new THREE.WebGLRenderer(params);
+      const gl = candidate.getContext();
+      if (gl && candidate.domElement instanceof HTMLCanvasElement) {
+        return candidate;
+      }
+      candidate.dispose();
+    } catch (err) {
+      lastErr = err;
+      try {
+        candidate?.dispose();
+      } catch {
+        // Ignore disposal error on failed renderer
+      }
+    }
+  }
+
+  const msg = lastErr instanceof Error ? lastErr.message : "WebGL context unavailable";
+  throw new WebGLInitError(msg);
+}
+
 export default function EarthGlobe({
   earthquakes,
   disasters,
@@ -344,6 +393,9 @@ export default function EarthGlobe({
   captureRef,
   onSelect,
   onTelemetry,
+  onReady,
+  onInitError,
+  onRetry,
 }: EarthGlobeProps) {
   const containerRef = useRef<HTMLDivElement | null>(null);
   const labelsLayerRef = useRef<HTMLDivElement | null>(null);
@@ -364,6 +416,16 @@ export default function EarthGlobe({
   useEffect(() => {
     onTelemetryRef.current = onTelemetry;
   }, [onTelemetry]);
+
+  const onReadyRef = useRef(onReady);
+  useEffect(() => {
+    onReadyRef.current = onReady;
+  }, [onReady]);
+
+  const onInitErrorRef = useRef(onInitError);
+  useEffect(() => {
+    onInitErrorRef.current = onInitError;
+  }, [onInitError]);
 
   const labelsDataRef = useRef<ProjectedLabelDef[]>([]);
   const cursorCoordRef = useRef<{ lat: number | null; lng: number | null }>({
@@ -490,30 +552,50 @@ export default function EarthGlobe({
     const container = containerRef.current;
     if (!container) return;
 
-    const isMobile = window.innerWidth < 768;
-    const width = container.clientWidth || window.innerWidth;
-    const height = container.clientHeight || window.innerHeight;
+    const cleanupFns: Array<() => void> = [];
+    const runCleanup = () => {
+      for (let i = cleanupFns.length - 1; i >= 0; i--) {
+        try {
+          cleanupFns[i]();
+        } catch {
+          // Best-effort cleanup
+        }
+      }
+      cleanupFns.length = 0;
+    };
 
-    const scene = new THREE.Scene();
+    try {
+      // Ensure stale canvases from StrictMode/retries do not duplicate
+      container.querySelectorAll("canvas").forEach((el) => el.remove());
 
-    const camera = new THREE.PerspectiveCamera(40, width / height, 0.02, 60);
-    const [initX, initY, initZ] = latLngToVector3(33, 128, isMobile ? 3.15 : 2.65);
-    camera.position.set(initX, initY, initZ);
+      const isMobile = window.innerWidth < 768;
+      const width = container.clientWidth || window.innerWidth;
+      const height = container.clientHeight || window.innerHeight;
 
-    const renderer = new THREE.WebGLRenderer({
-      antialias: true,
-      alpha: true,
-      powerPreference: "high-performance",
-    });
-    renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, 2));
-    renderer.setSize(width, height);
-    renderer.outputColorSpace = THREE.SRGBColorSpace;
-    container.appendChild(renderer.domElement);
+      const scene = new THREE.Scene();
 
-    const controls = new OrbitControls(camera, renderer.domElement);
-    controls.enableDamping = true;
-    controls.dampingFactor = 0.07;
-    controls.enablePan = false;
+      const camera = new THREE.PerspectiveCamera(40, width / height, 0.02, 60);
+      const [initX, initY, initZ] = latLngToVector3(33, 128, isMobile ? 3.15 : 2.65);
+      camera.position.set(initX, initY, initZ);
+
+      const renderer = createSafeWebGLRenderer();
+      cleanupFns.push(() => {
+        renderer.dispose();
+        if (renderer.domElement.parentNode === container) {
+          container.removeChild(renderer.domElement);
+        }
+      });
+
+      renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, 2));
+      renderer.setSize(width, height);
+      renderer.outputColorSpace = THREE.SRGBColorSpace;
+      container.appendChild(renderer.domElement);
+
+      const controls = new OrbitControls(camera, renderer.domElement);
+      cleanupFns.push(() => controls.dispose());
+      controls.enableDamping = true;
+      controls.dampingFactor = 0.07;
+      controls.enablePan = false;
     controls.minDistance = MIN_CAM_DIST;
     controls.maxDistance = MAX_CAM_DIST;
     controls.rotateSpeed = isMobile ? 0.58 : 0.5;
@@ -1388,6 +1470,11 @@ export default function EarthGlobe({
         });
       }
     };
+
+    // Perform an initial synchronous render so shader/context issues surface immediately
+    // and guarantee onReady fires only after a real frame has been drawn to canvas.
+    renderer.render(scene, camera);
+    onReadyRef.current?.();
     animate();
 
     return () => {
@@ -1410,7 +1497,6 @@ export default function EarthGlobe({
       renderer.domElement.removeEventListener("wheel", handleWheel);
       renderer.domElement.removeEventListener("webglcontextlost", handleContextLost);
       renderer.domElement.removeEventListener("webglcontextrestored", handleContextRestored);
-      controls.dispose();
       iconAtlas.dispose();
       windDropSprite.dispose();
       activeAssets.dispose();
@@ -1432,11 +1518,17 @@ export default function EarthGlobe({
       outerRingMat.dispose();
       innerRingGeo.dispose();
       innerRingMat.dispose();
-      renderer.dispose();
-      if (renderer.domElement.parentNode === container) {
-        container.removeChild(renderer.domElement);
-      }
+      runCleanup();
     };
+    } catch (err) {
+      captureRef.current = null;
+      runCleanup();
+      const kind: "webgl" | "generic" = err instanceof WebGLInitError ? "webgl" : "generic";
+      const detail = err instanceof Error ? err.message : String(err);
+      console.error("[EarthGlobe] Initialization failed:", err);
+      onInitErrorRef.current?.(kind, detail);
+      return;
+    }
   }, [captureRef]);
 
   // 2. Sync layer visibility
@@ -2159,7 +2251,7 @@ export default function EarthGlobe({
             <button
               type="button"
               className="webgl-restore-btn"
-              onClick={() => window.location.reload()}
+              onClick={() => (onRetry ? onRetry() : window.location.reload())}
             >
               {t.webglRestoreBtn}
             </button>
