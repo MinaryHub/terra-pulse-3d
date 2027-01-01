@@ -33,7 +33,7 @@ USGS 실시간 지진, **NASA EONET 자연재해(산불·화산·태풍·해빙)
    - **L2 (선택)**: Upstash Redis REST 분산 캐시 (`UPSTASH_REDIS_REST_URL`, `UPSTASH_REDIS_REST_TOKEN` 설정 시 자동 활성화, 추가 npm 패키지 불필요).
    - **L3**: Vercel Edge CDN (`s-maxage` + `stale-while-revalidate`) — 지진 60초, 재해/대기질 300초, 기상·해양 600초, 에어코리아 900초.
 2. **Vercel Cron 프리워밍 (`/api/cron/warmup`)**: `vercel.json`에 Hobby·Pro 플랜 모두 호환되는 Cron 워밍업 라우트 포함.
-3. **고정밀 50m 벡터 지형 + InstancedMesh**: Natural Earth 50m 벡터(`countries-50m.json`) 기반 4K/2K 릴리프·범프맵·구름층·야간 도시 불빛과 딥 줌에서도 선명한 3D 벡터 해안선·국경선 오버레이.
+3. **고정밀 50m 벡터 지형 + InstancedMesh**: Natural Earth 50m 벡터(`countries-50m.json`) 기반 4K/2K 릴리프·범프맵·구름층·실시간 주야간 음영과 딥 줌에서도 선명한 3D 벡터 해안선·국경선 오버레이.
 
 ## 환경 변수 설정 (모두 선택 사항 — 미설정 시에도 즉시 동작)
 
